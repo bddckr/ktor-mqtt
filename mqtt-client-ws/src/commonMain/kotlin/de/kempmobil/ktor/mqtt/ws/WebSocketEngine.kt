@@ -24,6 +24,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asSharedFlow
@@ -74,7 +76,9 @@ internal class WebSocketEngine(
             }
             Result.success(Unit)
         } catch (ex: CancellationException) {
-            throw ex
+            // Only the caller's own cancellation cancels the caller; a cancelled web socket call is a failed connect.
+            currentCoroutineContext().ensureActive()
+            Result.failure(ConnectionException("Cannot connect to ${config.url}", ex))
         } catch (ex: Exception) {
             Result.failure(ConnectionException("Cannot connect to ${config.url}", ex))
         }
@@ -191,7 +195,11 @@ internal class WebSocketEngine(
             }
             Result.success(Unit)
         } catch (ex: CancellationException) {
-            throw ex
+            // A session that stopped its writer, as OkHttp's does once the server closed the connection, cancels its
+            // outgoing channel. That fails the send; only the caller's own cancellation cancels the caller.
+            currentCoroutineContext().ensureActive()
+            Logger.w(throwable = ex) { "Write socket error detected" }
+            Result.failure(ConnectionException("Cannot send to ${config.url}", ex))
         } catch (ex: Exception) {
             Logger.w(throwable = ex) { "Write socket error detected" }
             Result.failure(ex)

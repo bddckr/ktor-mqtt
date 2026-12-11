@@ -9,7 +9,6 @@ import de.kempmobil.ktor.mqtt.packet.write
 import de.kempmobil.ktor.mqtt.util.Logger
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.pluginOrNull
-import io.ktor.client.plugins.websocket.DefaultClientWebSocketSession
 import io.ktor.client.plugins.websocket.WebSockets
 import io.ktor.client.plugins.websocket.webSocketSession
 import io.ktor.http.HttpHeaders
@@ -17,6 +16,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.URLProtocol
 import io.ktor.utils.io.ByteChannel
 import io.ktor.utils.io.writeFully
+import io.ktor.websocket.DefaultWebSocketSession
 import io.ktor.websocket.Frame
 import io.ktor.websocket.close
 import io.ktor.websocket.readBytes
@@ -34,8 +34,13 @@ import kotlinx.io.Buffer
 /**
  * @property config the engine config
  * @param replay the size of the replay cache for [packetResults], mainly used for testing
+ * @param openSession opens the web socket session, replaced in tests to control how the session behaves
  */
-internal class WebSocketEngine(private val config: WebSocketEngineConfig, replay: Int = 1) : MqttEngine {
+internal class WebSocketEngine(
+    private val config: WebSocketEngineConfig,
+    replay: Int = 1,
+    private val openSession: (suspend WebSocketEngine.() -> DefaultWebSocketSession)? = null,
+) : MqttEngine {
 
     private val client: HttpClient = config.http()
 
@@ -48,7 +53,7 @@ internal class WebSocketEngine(private val config: WebSocketEngineConfig, replay
     private val scope = CoroutineScope(config.dispatcher)
 
     private var receiverJob: Job? = null
-    private var wsSession: DefaultClientWebSocketSession? = null
+    private var wsSession: DefaultWebSocketSession? = null
 
     init {
         if (client.pluginOrNull(WebSockets) == null) {
@@ -61,21 +66,7 @@ internal class WebSocketEngine(private val config: WebSocketEngineConfig, replay
             if (!config.url.user.isNullOrBlank() || !config.url.password.isNullOrBlank()) {
                 Logger.w { "Username/password encoded in URL cannot be used in websocket connections" }
             }
-            wsSession = client.webSocketSession(
-                method = HttpMethod.Get,
-                host = config.url.host,
-                port = config.url.port,
-                path = config.url.encodedPath
-            ) {
-                url.protocol = when (val protocol = config.url.protocol) {
-                    URLProtocol.WS, URLProtocol.HTTP -> URLProtocol.WS
-                    URLProtocol.WSS, URLProtocol.HTTPS -> URLProtocol.WSS
-                    else -> {
-                        throw IllegalArgumentException("Unexpected web socket protocol: $protocol (use http(s) or ws(s))")
-                    }
-                }
-                headers[HttpHeaders.SecWebSocketProtocol] = "mqtt"
-            }.also {
+            wsSession = (openSession?.invoke(this) ?: openWebSocketSession()).also {
                 _connected.emit(true)
                 receiverJob = scope.launch {
                     it.incomingMessagesLoop()
@@ -86,6 +77,24 @@ internal class WebSocketEngine(private val config: WebSocketEngineConfig, replay
             throw ex
         } catch (ex: Exception) {
             Result.failure(ConnectionException("Cannot connect to ${config.url}", ex))
+        }
+    }
+
+    private suspend fun openWebSocketSession(): DefaultWebSocketSession {
+        return client.webSocketSession(
+            method = HttpMethod.Get,
+            host = config.url.host,
+            port = config.url.port,
+            path = config.url.encodedPath
+        ) {
+            url.protocol = when (val protocol = config.url.protocol) {
+                URLProtocol.WS, URLProtocol.HTTP -> URLProtocol.WS
+                URLProtocol.WSS, URLProtocol.HTTPS -> URLProtocol.WSS
+                else -> {
+                    throw IllegalArgumentException("Unexpected web socket protocol: $protocol (use http(s) or ws(s))")
+                }
+            }
+            headers[HttpHeaders.SecWebSocketProtocol] = "mqtt"
         }
     }
 
@@ -112,7 +121,7 @@ internal class WebSocketEngine(private val config: WebSocketEngineConfig, replay
         return "WebSocketMqttEngine[${config.url}]"
     }
 
-    private suspend fun DefaultClientWebSocketSession.incomingMessagesLoop() {
+    private suspend fun DefaultWebSocketSession.incomingMessagesLoop() {
         // As we cannot assume that MQTT Control Packets are aligned on WebSocket frame boundaries. Hence, use a
         // ByteChannel where we write all received binary frames to and read the packets from it, as soon as a complete
         // packet is available. This works because unlike Buffer.read(), Channel.read() can suspend until new bytes are
@@ -162,7 +171,7 @@ internal class WebSocketEngine(private val config: WebSocketEngineConfig, replay
         }
     }
 
-    private suspend fun DefaultClientWebSocketSession.doSend(packet: Packet): Result<Unit> {
+    private suspend fun DefaultWebSocketSession.doSend(packet: Packet): Result<Unit> {
         Logger.d { "Sending $packet..." }
 
         return try {

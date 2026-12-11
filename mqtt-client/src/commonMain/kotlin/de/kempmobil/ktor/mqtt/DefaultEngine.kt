@@ -23,6 +23,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.channels.ClosedReceiveChannelException
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -83,7 +85,10 @@ internal class DefaultEngine(
             }
             Result.success(Unit)
         } catch (ex: CancellationException) {
-            throw ex
+            // The connection timeout and close() both cancel the connect while the caller is still active, which is a
+            // failed connect; only the caller's own cancellation cancels the caller.
+            currentCoroutineContext().ensureActive()
+            Result.failure(ConnectionException("Cannot connect to ${config.host}:${config.port}", ex))
         } catch (ex: Exception) {
             Result.failure(ConnectionException("Cannot connect to ${config.host}:${config.port}", ex))
         }

@@ -8,13 +8,13 @@ kotlinx-coroutines = "1.11.0"
 kotlinx-io = "0.9.3"
 kotlinx-browser = "0.6.1"
 slf4j = "2.0.20"
-kermit = "2.2.0"
+kermit = "2.2.1"
 mokkery = "3.7.0"
 testcontainers = "2.0.5"
 versions = "0.67.0"
 kover = "0.9.11"
 vanniktech = "0.37.0"
-dokka = "2.3.0"
+dokka = "2.3.1"
 
 # Multiplatform app library versions
 android-compileSdk = "37"
@@ -23,7 +23,7 @@ androidx-activity = "1.13.0"
 androidx-lifecycle = "2.11.0"
 androidx-material = "1.7.3"
 composeMultiplatform = "1.13.0"
-material3 = "1.9.0"
+material3 = "1.13.0"
 
 [libraries]
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }

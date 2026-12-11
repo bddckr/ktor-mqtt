@@ -31,12 +31,15 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
 import kotlin.time.Clock
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runTest
 
@@ -446,10 +449,80 @@ class MqttClientTest {
 
     // ---- Helper functions -------------------------------------------------------------------------------------------
 
-    private fun createClient(connection: MqttEngine, id: String? = null): MqttClient {
+    @Test
+    fun `connect fails instead of throwing when the client is closed while waiting for the connack`() = runTest {
+        everySuspend { engine.start() } returns Result.success(Unit)
+        everySuspend { engine.send(ofType<Connect>()) } returns Result.success(Unit)
+        every { engine.close() } returns Unit
+        val client = createClient(engine, ackMessageTimeout = 10.seconds)
+
+        val result = async { client.connect() }
+        testScheduler.advanceUntilIdle()
+        client.close()
+
+        assertIs<ConnectionException>(result.await().exceptionOrNull())
+    }
+
+    @Test
+    fun `connect rethrows the caller's own cancellation`() = runTest {
+        everySuspend { engine.start() } returns Result.success(Unit)
+        everySuspend { engine.send(ofType<Connect>()) } returns Result.success(Unit)
+        val client = createClient(engine, ackMessageTimeout = 10.seconds)
+
+        var didReturn = false
+        val caller = launch {
+            client.connect()
+            didReturn = true
+        }
+        testScheduler.advanceUntilIdle()
+        caller.cancel()
+        caller.join()
+
+        assertFalse(didReturn)
+    }
+
+    @Test
+    fun `publish fails instead of throwing when the client is closed while waiting for the acknowledgement`() = runTest {
+        everySuspend { engine.send(ofType<Publish>()) } returns Result.success(Unit)
+        every { engine.close() } returns Unit
+        every { session.store(any()) } calls { (publish: Publish) -> InFlightPublish(publish, Clock.System.now(), 1) }
+        val client = createClient(engine, ackMessageTimeout = 10.seconds)
+        connectionState.emit(true)
+
+        val result = async { client.publish(PublishRequest("test/topic") { desiredQoS = QoS.AT_LEAST_ONCE }) }
+        testScheduler.advanceUntilIdle()
+        client.close()
+
+        assertIs<ConnectionException>(result.await().exceptionOrNull())
+    }
+
+    @Test
+    fun `publish rethrows the caller's own cancellation`() = runTest {
+        everySuspend { engine.send(ofType<Publish>()) } returns Result.success(Unit)
+        every { session.store(any()) } calls { (publish: Publish) -> InFlightPublish(publish, Clock.System.now(), 1) }
+        val client = createClient(engine, ackMessageTimeout = 10.seconds)
+        connectionState.emit(true)
+
+        var didReturn = false
+        val caller = launch {
+            client.publish(PublishRequest("test/topic") { desiredQoS = QoS.AT_LEAST_ONCE })
+            didReturn = true
+        }
+        testScheduler.advanceUntilIdle()
+        caller.cancel()
+        caller.join()
+
+        assertFalse(didReturn)
+    }
+
+    private fun createClient(
+        connection: MqttEngine,
+        id: String? = null,
+        ackMessageTimeout: Duration = 100.milliseconds,
+    ): MqttClient {
         val config = buildConfig(DefaultEngineFactory("", 0)) {
             connection { }
-            ackMessageTimeout = 100.milliseconds
+            this.ackMessageTimeout = ackMessageTimeout
             clientId = id ?: ""
         }
         return MqttClient(config, connection, session, Clock.System)

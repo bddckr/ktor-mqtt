@@ -29,6 +29,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -216,6 +218,7 @@ public class MqttClient internal constructor(
                     throw it
                 }
             }
+            .failOnForeignCancellation()
     }
 
     /**
@@ -296,7 +299,7 @@ public class MqttClient internal constructor(
                 QoS.AT_LEAST_ONCE -> sendAtLeastOnceMessage(session.store(publish))
                 QoS.EXACTLY_ONE -> sendExactlyOnceMessage(session.store(publish))
             }
-        }
+        }.failOnForeignCancellation()
     }
 
     public suspend fun disconnect(
@@ -549,7 +552,9 @@ public class MqttClient internal constructor(
                     }
                 }
             } catch (ex: CancellationException) {
-                throw ex
+                currentCoroutineContext().ensureActive()
+                Logger.e(ex) { "Error resuming session, re-trying next time" }
+                return
             } catch (ex: HandshakeFailedException) {
                 Logger.w(ex) { "Error resuming session, will try next time: $packet" }
             } catch (ex: Exception) {
@@ -677,7 +682,24 @@ public class MqttClient internal constructor(
             return Result.failure(it)
         }
 
-        return waitForResponse.await()
+        return try {
+            waitForResponse.await()
+        } catch (ex: CancellationException) {
+            waitForResponse.cancel()
+            // The wait runs in this client's scope, so close() cancels it while the caller is still active.
+            currentCoroutineContext().ensureActive()
+            Result.failure(ConnectionException("Client was closed while waiting for a response", ex))
+        }
+    }
+
+    /**
+     * Returns a failure in place of a [CancellationException] that is not the caller's own cancellation, and rethrows
+     * the caller's own: `mapCatching` catches both.
+     */
+    private suspend fun <T> Result<T>.failOnForeignCancellation(): Result<T> {
+        val exception = exceptionOrNull() as? CancellationException ?: return this
+        currentCoroutineContext().ensureActive()
+        return Result.failure(ConnectionException("Cancelled by something other than the caller", exception))
     }
 
     private suspend fun <P : Packet> awaitResponseOf(type: PacketType, request: suspend () -> Result<Unit>): Result<P> {
